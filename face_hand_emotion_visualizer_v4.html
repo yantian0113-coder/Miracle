@@ -1,0 +1,1319 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <title>實時面部 + 手部識別互動情緒視覺化 v4（OK→驚喜、拇指向下→悲傷、皺眉怒氣、面板預設隱藏）</title>
+
+  <!-- Tailwind (CDN) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- face-api.js (CDN) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
+
+  <style>
+    :root { --panel: rgba(2, 6, 23, 0.64); }
+    html, body { height: 100%; }
+    body { margin: 0; background: radial-gradient(1200px 800px at 50% 20%, #0b1220 0%, #05070d 60%, #02030a 100%); overflow: hidden; }
+    .glass { background: var(--panel); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid rgba(148, 163, 184, 0.22); }
+    .btn { user-select: none; -webkit-tap-highlight-color: transparent; }
+    video { transform: scaleX(-1); }
+    canvas { transform: scaleX(-1); }
+    .mono { font-variant-numeric: tabular-nums; }
+    input[type="range"] { accent-color: #60a5fa; }
+
+    /* Panel slide transition */
+    #panelWrap {
+      position: absolute;
+      left: 12px;
+      top: 12px;
+      bottom: 12px;
+      width: 280px;
+      transform: translateX(calc(-100% - 16px));
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 220ms ease, opacity 220ms ease;
+      z-index: 40;
+    }
+    #panelWrap.open {
+      transform: translateX(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+  </style>
+</head>
+<body class="text-slate-100">
+  <div class="fixed inset-0">
+    <!-- Left control panel (default hidden) -->
+    <div id="panelWrap">
+      <aside id="panel" class="h-full w-full glass rounded-2xl p-3 flex flex-col gap-3">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-sm font-semibold">情緒控制面板</div>
+            <div class="text-[11px] text-slate-200/70 leading-snug mt-1">
+              v4：OK→surprise（鎖定 1.5s）/ 拇指向下→sad（鎖定 1.5s）/ 皺眉→angry（0.45）
+            </div>
+          </div>
+          <button id="panelClose" class="btn px-2 py-1 rounded-lg bg-slate-200/10 hover:bg-slate-200/15 text-xs">
+            隱藏
+          </button>
+        </div>
+
+        <div class="rounded-xl bg-slate-950/30 border border-slate-200/10 p-3">
+          <div class="text-xs text-slate-200/80">目前情緒</div>
+          <div class="mt-1 flex items-baseline justify-between gap-2">
+            <div class="text-lg font-semibold truncate">
+              <span id="panelEmoji" class="mr-1">😐</span><span id="panelEmotion">neutral</span>
+            </div>
+            <div class="mono text-sm text-sky-200">
+              <span id="panelScore">0.00</span>
+            </div>
+          </div>
+          <div class="mt-2 grid grid-cols-2 gap-2 text-[11px] text-slate-200/80">
+            <div class="rounded-lg bg-slate-200/5 px-2 py-2">
+              <div class="opacity-70">目前手勢</div>
+              <div id="panelGesture" class="mt-0.5 font-semibold text-slate-100">無</div>
+            </div>
+            <div class="rounded-lg bg-slate-200/5 px-2 py-2">
+              <div class="opacity-70">FPS</div>
+              <div class="mono mt-0.5 font-semibold text-slate-100"><span id="panelFps">--</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-xl bg-slate-950/30 border border-slate-200/10 p-3 space-y-3">
+          <div class="text-xs text-slate-200/80">即時滑桿（運行中立即生效）</div>
+
+          <label class="block">
+            <div class="flex items-center justify-between text-[11px] text-slate-200/80">
+              <span>愛心大小</span><span class="mono" id="valHeartSize">1.20×</span>
+            </div>
+            <input id="rngHeartSize" type="range" min="0.5" max="3.0" step="0.01" value="1.2" class="w-full" />
+          </label>
+
+          <label class="block">
+            <div class="flex items-center justify-between text-[11px] text-slate-200/80">
+              <span>表情 emoji 大小</span><span class="mono" id="valEmojiSize">1.00×</span>
+            </div>
+            <input id="rngEmojiSize" type="range" min="0.5" max="3.0" step="0.01" value="1.0" class="w-full" />
+          </label>
+
+          <label class="block">
+            <div class="flex items-center justify-between text-[11px] text-slate-200/80">
+              <span>裝飾距離</span><span class="mono" id="valOffset">48px</span>
+            </div>
+            <input id="rngOffset" type="range" min="10" max="120" step="1" value="48" class="w-full" />
+          </label>
+
+          <label class="block">
+            <div class="flex items-center justify-between text-[11px] text-slate-200/80">
+              <span>整體特效強度</span><span class="mono" id="valFx">1.00</span>
+            </div>
+            <input id="rngFx" type="range" min="0.3" max="1.5" step="0.01" value="1.0" class="w-full" />
+          </label>
+        </div>
+
+        <div class="mt-auto rounded-xl bg-slate-950/30 border border-slate-200/10 p-3">
+          <div class="text-[11px] text-slate-200/70 leading-relaxed">
+            優先權：雙手比心→<span class="font-semibold text-pink-200">love</span>；拇指向上→<span class="font-semibold text-amber-200">proud</span>；OK→<span class="font-semibold text-fuchsia-200">surprise</span>；拇指向下→<span class="font-semibold text-sky-200">sad</span>；皺眉→<span class="font-semibold text-rose-200">angry</span>；其餘走臉部表情融合。
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Right-top toggle button -->
+    <button id="panelOpenBtn" class="btn fixed right-3 top-3 md:right-5 md:top-5 z-50 glass rounded-xl px-3 py-2 text-sm font-semibold hover:bg-slate-200/10">
+      ⚙️ 控制面板
+    </button>
+
+    <!-- Main stage -->
+    <div class="absolute inset-0">
+      <video id="video" class="absolute inset-0 w-full h-full object-cover" playsinline muted></video>
+      <canvas id="overlay" class="absolute inset-0 w-full h-full"></canvas>
+    </div>
+
+    <!-- Top status -->
+    <div class="absolute left-3 top-3 right-3 md:top-5 glass rounded-xl px-3 py-2 md:px-4 md:py-3 z-30">
+      <div class="flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="text-sm md:text-base font-semibold truncate">
+            目前情緒：<span id="emotionText" class="text-amber-200">neutral</span>
+            <span class="opacity-70">·</span>
+            <span class="mono">信心 <span id="emotionScore" class="text-sky-200">0.00</span></span>
+            <span class="opacity-70">·</span>
+            <span class="text-slate-200/80">手勢/觸發</span> <span id="gestureText" class="text-slate-100 font-semibold">無</span>
+          </div>
+          <div id="hintLine" class="mt-1 text-xs text-slate-200/70 truncate">
+            提示：按「開始」後允許攝像頭；模型初次載入需數秒（face-api 模型也需要下載）。
+          </div>
+        </div>
+        <div class="shrink-0 mono text-sm md:text-base">
+          <span class="opacity-70">FPS</span> <span id="fpsHud">--</span>
+        </div>
+      </div>
+      <div class="mt-2">
+        <div class="h-2 bg-slate-200/10 rounded-full overflow-hidden">
+          <div id="progressBar" class="h-full w-[0%] bg-gradient-to-r from-sky-400 via-fuchsia-400 to-amber-300 transition-[width] duration-300"></div>
+        </div>
+        <div class="mt-1 flex items-center justify-between gap-3 text-[11px] text-slate-200/70">
+          <div id="progressText" class="truncate">等待開始…</div>
+          <div class="mono">
+            <span id="latencyText">--</span> ms
+            <span class="opacity-60">·</span>
+            推論跳幀 <span id="skipText">2</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom-right controls -->
+    <div class="absolute right-3 bottom-3 md:right-5 md:bottom-5 glass rounded-xl px-3 py-3 md:px-4 md:py-4 w-[min(420px,92vw)] z-30">
+      <div class="flex items-center justify-between gap-3">
+        <div class="text-xs md:text-sm text-slate-200/80">
+          <div class="font-semibold">控制</div>
+          <div id="permText" class="mt-1">攝像頭：尚未請求</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="startBtn" class="btn px-4 py-2 rounded-lg bg-emerald-500/90 hover:bg-emerald-500 text-white font-semibold text-sm md:text-base shadow">
+            開始
+          </button>
+          <button id="stopBtn" class="btn px-4 py-2 rounded-lg bg-rose-500/80 hover:bg-rose-500 text-white font-semibold text-sm md:text-base shadow hidden">
+            停止
+          </button>
+        </div>
+      </div>
+      <div class="mt-3 text-[11px] md:text-xs text-slate-200/70 leading-relaxed">
+        <div>說明：</div>
+        <div class="mt-1">
+          - OK→surprise：紫色放射閃爍 + 星光粒子 + 🤩（鎖定 1.5 秒）<br />
+          - thumbs down→sad：深藍雨滴/下墜點/波浪面塊 + 😭😢（鎖定 1.5 秒）<br />
+          - 皺眉→angry（0.45）：火焰粒子 + 閃爍 ❤️（紅色）<br />
+          - 每幀渲染；每 2~3 幀才跑一次模型推論（10 FPS+）
+        </div>
+      </div>
+      <div id="errorBox" class="mt-3 hidden rounded-lg border border-rose-400/40 bg-rose-500/10 px-3 py-2 text-[11px] md:text-xs text-rose-200 whitespace-pre-wrap"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import {
+      FaceLandmarker,
+      HandLandmarker,
+      FilesetResolver,
+      DrawingUtils
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.15";
+
+    // DOM
+    const videoEl = /** @type {HTMLVideoElement} */(document.getElementById("video"));
+    const canvasEl = /** @type {HTMLCanvasElement} */(document.getElementById("overlay"));
+    const ctx = canvasEl.getContext("2d", { alpha: true, desynchronized: true });
+
+    const startBtn = document.getElementById("startBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const permText = document.getElementById("permText");
+    const errorBox = document.getElementById("errorBox");
+    const hintLine = document.getElementById("hintLine");
+    const progressBar = document.getElementById("progressBar");
+    const progressText = document.getElementById("progressText");
+    const latencyText = document.getElementById("latencyText");
+    const skipText = document.getElementById("skipText");
+
+    const emotionText = document.getElementById("emotionText");
+    const emotionScore = document.getElementById("emotionScore");
+    const gestureText = document.getElementById("gestureText");
+    const fpsHud = document.getElementById("fpsHud");
+
+    // Panel UI
+    const panelWrap = document.getElementById("panelWrap");
+    const panelOpenBtn = document.getElementById("panelOpenBtn");
+    const panelClose = document.getElementById("panelClose");
+    const panelEmoji = document.getElementById("panelEmoji");
+    const panelEmotion = document.getElementById("panelEmotion");
+    const panelScore = document.getElementById("panelScore");
+    const panelGesture = document.getElementById("panelGesture");
+    const panelFps = document.getElementById("panelFps");
+
+    panelOpenBtn.addEventListener("click", () => panelWrap.classList.toggle("open"));
+    panelClose.addEventListener("click", () => panelWrap.classList.remove("open"));
+
+    // Sliders
+    const rngHeartSize = document.getElementById("rngHeartSize");
+    const rngEmojiSize = document.getElementById("rngEmojiSize");
+    const rngOffset = document.getElementById("rngOffset");
+    const rngFx = document.getElementById("rngFx");
+    const valHeartSize = document.getElementById("valHeartSize");
+    const valEmojiSize = document.getElementById("valEmojiSize");
+    const valOffset = document.getElementById("valOffset");
+    const valFx = document.getElementById("valFx");
+
+    const params = { heartSize: 1.2, emojiSize: 1.0, offsetPx: 48, fx: 1.0 };
+    function syncSliderUI() {
+      valHeartSize.textContent = `${params.heartSize.toFixed(2)}×`;
+      valEmojiSize.textContent = `${params.emojiSize.toFixed(2)}×`;
+      valOffset.textContent = `${Math.round(params.offsetPx)}px`;
+      valFx.textContent = `${params.fx.toFixed(2)}`;
+    }
+    function bindRange(el, key) {
+      el.addEventListener("input", () => { params[key] = Number(el.value); syncSliderUI(); });
+    }
+    bindRange(rngHeartSize, "heartSize");
+    bindRange(rngEmojiSize, "emojiSize");
+    bindRange(rngOffset, "offsetPx");
+    bindRange(rngFx, "fx");
+    syncSliderUI();
+
+    // Models
+    const MODEL_FACE = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+    const MODEL_HAND = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+    const WASM_ROOT = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.15/wasm";
+    const FACEAPI_MODEL_ROOT = "https://justadudewhohacks.github.io/face-api.js/models";
+
+    let stream = null;
+    let running = false;
+    /** @type {FaceLandmarker|null} */ let faceLandmarker = null;
+    /** @type {HandLandmarker|null} */ let handLandmarker = null;
+    /** @type {DrawingUtils|null} */ let drawingUtils = null;
+
+    // FPS
+    let lastFpsT = performance.now();
+    let frames = 0;
+    let fps = 0;
+
+    // Inference skipping
+    let frameIdx = 0;
+    let skipN = 2;
+
+    // Timing
+    let lastVideoTime = -1;
+    let smoothedLatency = 0;
+
+    // Emotion logic
+    const THRESH = 0.35;
+    const EASE = 0.18;
+    const ANGRY_FURROW_THRESH = 0.45;
+    const GESTURE_HOLD_MS = 1500;
+    const EMOTIONS = /** @type {const} */ (["happy","sad","angry","surprised","neutral","disgusted","love","proud"]);
+    const EMOJI = {
+      happy: "😄",
+      sad: "😢",
+      angry: "😠",
+      surprised: "🤩",
+      neutral: "😐",
+      disgusted: "🤢",
+      love: "💗",
+      proud: "😎",
+    };
+    const HEART_EMOJIS = ["💗","💖","❤️"];
+    const colors = {
+      happy:     { a: "rgba(255, 214, 102, 0.95)", b: "rgba(255, 105, 180, 0.92)", glow: "rgba(255, 150, 190, 0.9)" },
+      sad:       { a: "rgba(10, 37, 64, 0.95)",   b: "rgba(30, 64, 175, 0.92)",  glow: "rgba(30, 64, 175, 0.90)" },  // #0A2540~#1E40AF
+      angry:     { a: "rgba(255, 35, 35, 0.98)",  b: "rgba(255, 120, 60, 0.92)", glow: "rgba(255, 40, 40, 0.95)" },
+      surprised: { a: "rgba(139, 0, 255, 0.95)",  b: "rgba(192, 38, 211, 0.92)", glow: "rgba(192, 38, 211, 0.95)" }, // #8B00FF~#C026D3
+      neutral:   { a: "rgba(120, 255, 170, 0.65)",b: "rgba(90, 220, 140, 0.6)",  glow: "rgba(140, 255, 190, 0.65)" },
+      disgusted: { a: "rgba(140, 220, 90, 0.8)",  b: "rgba(150, 110, 60, 0.75)", glow: "rgba(140, 220, 90, 0.75)" },
+      love:      { a: "rgba(255, 80, 200, 0.95)", b: "rgba(255, 140, 220, 0.9)", glow: "rgba(255, 110, 210, 0.95)" },
+      proud:     { a: "rgba(255, 210, 80, 0.95)", b: "rgba(255, 170, 60, 0.9)",  glow: "rgba(255, 210, 80, 0.95)" },
+    };
+
+    /** @type {Record<string, number>} */
+    let targetProb = Object.fromEntries(EMOTIONS.map(e => [e, 0]));
+    /** @type {Record<string, number>} */
+    let smoothProb = Object.fromEntries(EMOTIONS.map(e => [e, 0]));
+    let finalState = { emotion: "neutral", score: 0.0, intensity: 0.0, gesture: "無" };
+
+    // Gesture lock state (hold)
+    let gestureLock = { until: 0, emotion: "neutral", label: "無" };
+
+    // Visual particles
+    const particles = [];
+    const MAX_PARTICLES = 1100;
+    const hearts = [];
+    const MAX_HEARTS = 150;
+
+    // Face landmark indices
+    const FACE_IDX = {
+      forehead: 10,
+      noseTip: 1,
+      leftCheek: 50,
+      rightCheek: 280,
+      chin: 152,
+      leftEyeOuter: 33,
+      rightEyeOuter: 263,
+      mouthLeft: 61,
+      mouthRight: 291,
+      mouthUpper: 13,
+      mouthLower: 14,
+    };
+
+    function setError(msg) {
+      if (!msg) { errorBox.classList.add("hidden"); errorBox.textContent = ""; return; }
+      errorBox.classList.remove("hidden");
+      errorBox.textContent = String(msg);
+    }
+    function setProgress(pct, text) {
+      const clamped = Math.max(0, Math.min(100, pct));
+      progressBar.style.width = `${clamped}%`;
+      if (text != null) progressText.textContent = text;
+    }
+
+    function clamp01(x) { return Math.max(0, Math.min(1, x)); }
+    function lerp(a, b, t) { return a + (b - a) * t; }
+    function dist(a, b) { const dx = a.x - b.x; const dy = a.y - b.y; return Math.hypot(dx, dy); }
+
+    function resizeCanvas() {
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const rect = canvasEl.getBoundingClientRect();
+      const w = Math.max(2, Math.floor(rect.width * dpr));
+      const h = Math.max(2, Math.floor(rect.height * dpr));
+      if (canvasEl.width !== w || canvasEl.height !== h) { canvasEl.width = w; canvasEl.height = h; }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
+    }
+    window.addEventListener("resize", resizeCanvas, { passive: true });
+
+    async function ensureModelsLoaded() {
+      if (faceLandmarker && handLandmarker && window.faceapi?.nets?.tinyFaceDetector) return;
+      setProgress(5, "初始化 Vision WASM…");
+      hintLine.textContent = "正在載入模型（首次較慢），請稍候…";
+      const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
+
+      setProgress(20, "載入 MediaPipe FaceLandmarker…");
+      faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: MODEL_FACE },
+        runningMode: "VIDEO",
+        outputFaceBlendshapes: true,
+        numFaces: 1,
+      });
+
+      setProgress(45, "載入 MediaPipe HandLandmarker…");
+      handLandmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: MODEL_HAND },
+        runningMode: "VIDEO",
+        numHands: 2,
+      });
+
+      drawingUtils = new DrawingUtils(ctx);
+
+      setProgress(55, "載入 face-api.js 模型…");
+      const startWait = performance.now();
+      while (!window.faceapi && performance.now() - startWait < 8000) await new Promise(r => setTimeout(r, 30));
+      if (!window.faceapi) throw new Error("face-api.js 載入逾時（CDN 連線不穩）。");
+
+      await window.faceapi.nets.tinyFaceDetector.loadFromUri(FACEAPI_MODEL_ROOT);
+      setProgress(72, "載入 face-api 表情網路…");
+      await window.faceapi.nets.faceExpressionNet.loadFromUri(FACEAPI_MODEL_ROOT);
+
+      setProgress(100, "模型載入完成 ✅");
+      setTimeout(() => setProgress(0, "運行中（每幀渲染 + 跳幀推論）"), 650);
+    }
+
+    async function startCamera() {
+      setError("");
+      permText.textContent = "攝像頭：請求中…";
+      const constraints = {
+        audio: false,
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, min: 24 } },
+      };
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      videoEl.srcObject = stream;
+      await new Promise((resolve) => { videoEl.onloadedmetadata = () => resolve(); });
+      await videoEl.play();
+      permText.textContent = "攝像頭：已允許並播放中";
+    }
+
+    function stopCamera() {
+      try { videoEl.pause(); } catch {}
+      if (videoEl.srcObject) videoEl.srcObject = null;
+      if (stream) for (const t of stream.getTracks()) t.stop();
+      stream = null;
+      permText.textContent = "攝像頭：已停止";
+    }
+
+    // ---------- Face (blendshapes) ----------
+    function getBlend(blendshapes, name) {
+      const cats = blendshapes?.categories;
+      if (!cats) return 0;
+      for (let i = 0; i < cats.length; i++) {
+        const c = cats[i];
+        if (c.categoryName === name) return c.score || 0;
+      }
+      return 0;
+    }
+
+    function angryFurrowSignals(faceResult) {
+      const bs = faceResult?.faceBlendshapes?.[0];
+      if (!bs) return { triggered: false, max: 0 };
+      const browDown = (getBlend(bs, "browDownLeft") + getBlend(bs, "browDownRight")) / 2;
+      const eyeSquint = (getBlend(bs, "eyeSquintLeft") + getBlend(bs, "eyeSquintRight")) / 2;
+      const directFurrow = getBlend(bs, "browFurrow");
+      const browInnerUp = getBlend(bs, "browInnerUp");
+      const proxyFurrow = clamp01(browDown * (1 - browInnerUp) * 1.15);
+      const browFurrow = Math.max(directFurrow, proxyFurrow);
+      const max = Math.max(browDown, eyeSquint, browFurrow);
+      const triggered = (browDown > ANGRY_FURROW_THRESH) || (eyeSquint > ANGRY_FURROW_THRESH) || (browFurrow > ANGRY_FURROW_THRESH);
+      return { triggered, max };
+    }
+
+    function softmax6(raw) {
+      const keys = ["happy","sad","angry","surprised","neutral","disgusted"];
+      const vals = keys.map(k => raw[k] ?? 0);
+      const m = Math.max(...vals);
+      const exps = vals.map(v => Math.exp(v - m));
+      const sum = exps.reduce((a,b)=>a+b,0) || 1;
+      return Object.fromEntries(keys.map((k,i)=>[k, exps[i]/sum]));
+    }
+
+    function classifyFromMediaPipe(faceResult) {
+      const bs = faceResult?.faceBlendshapes?.[0];
+      const lm = faceResult?.faceLandmarks?.[0];
+      if (!lm) return { probs: { happy:0,sad:0,angry:0,surprised:0,neutral:1,disgusted:0 }, intensity: 0, landmarks: null };
+      const smile = Math.max(getBlend(bs,"mouthSmileLeft"), getBlend(bs,"mouthSmileRight"), getBlend(bs,"mouthSmile"));
+      const mouthFrown = Math.max(getBlend(bs,"mouthFrownLeft"), getBlend(bs,"mouthFrownRight"));
+      const browDown = Math.max(getBlend(bs,"browDownLeft"), getBlend(bs,"browDownRight"));
+      const browInnerUp = getBlend(bs,"browInnerUp");
+      const jawOpen = getBlend(bs,"jawOpen");
+      const eyeWide = Math.max(getBlend(bs,"eyeWideLeft"), getBlend(bs,"eyeWideRight"));
+      const mouthPucker = getBlend(bs,"mouthPucker");
+      const noseSneer = Math.max(getBlend(bs,"noseSneerLeft"), getBlend(bs,"noseSneerRight"));
+      const mouthUpperUp = Math.max(getBlend(bs,"mouthUpperUpLeft"), getBlend(bs,"mouthUpperUpRight"));
+      const mouthLowerDown = Math.max(getBlend(bs,"mouthLowerDownLeft"), getBlend(bs,"mouthLowerDownRight"));
+
+      const mouthW = dist(lm[FACE_IDX.mouthLeft], lm[FACE_IDX.mouthRight]);
+      const mouthOpenGeom = dist(lm[FACE_IDX.mouthUpper], lm[FACE_IDX.mouthLower]);
+      const eyeW = dist(lm[FACE_IDX.leftEyeOuter], lm[FACE_IDX.rightEyeOuter]);
+      const openRatio = clamp01((mouthOpenGeom / (eyeW + 1e-6)) * 4.0);
+
+      const BOOST = 1.12;
+      const NEUTRAL_DAMP = 0.55;
+      const raw = {
+        happy:      (2.25*smile + 0.55*(1-mouthFrown) + 0.16*mouthW) * BOOST,
+        sad:        (2.10*mouthFrown + 1.05*browInnerUp + 0.28*(1-smile)) * BOOST,
+        angry:      (1.95*browDown + 0.75*mouthUpperUp + 0.25*mouthPucker) * BOOST,
+        surprised:  (1.25*jawOpen + 1.05*eyeWide + 0.85*openRatio) * BOOST,
+        neutral:    NEUTRAL_DAMP * (1 - Math.max(smile, mouthFrown, browDown, jawOpen, noseSneer)),
+        disgusted:  (1.45*noseSneer + 0.65*mouthLowerDown + 0.25*mouthPucker) * BOOST,
+      };
+      const probs = softmax6(raw);
+      const intensity = clamp01(0.7 * Math.max(raw.happy,raw.sad,raw.angry,raw.surprised,raw.disgusted) + 0.3*(1-raw.neutral));
+      return { probs, intensity, landmarks: lm };
+    }
+
+    // ---------- face-api expressions ----------
+    async function classifyFromFaceApi() {
+      if (!window.faceapi) return null;
+      const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.4 });
+      const det = await window.faceapi.detectSingleFace(videoEl, opts).withFaceExpressions();
+      if (!det?.expressions) return null;
+      const e = det.expressions;
+      const probs = {
+        happy: e.happy ?? 0,
+        sad: e.sad ?? 0,
+        angry: e.angry ?? 0,
+        surprised: e.surprised ?? 0,
+        neutral: e.neutral ?? 0,
+        disgusted: e.disgusted ?? 0,
+      };
+      const intensity = clamp01(1 - (probs.neutral ?? 0));
+      return { probs, intensity };
+    }
+
+    function fuseFaceProbs(mp, fa) {
+      const wFA = fa ? 0.62 : 0.0;
+      const wMP = 1 - wFA;
+      const fused = {
+        happy: wMP*mp.probs.happy + wFA*(fa?.probs.happy ?? 0),
+        sad: wMP*mp.probs.sad + wFA*(fa?.probs.sad ?? 0),
+        angry: wMP*mp.probs.angry + wFA*(fa?.probs.angry ?? 0),
+        surprised: wMP*mp.probs.surprised + wFA*(fa?.probs.surprised ?? 0),
+        neutral: wMP*mp.probs.neutral + wFA*(fa?.probs.neutral ?? 0),
+        disgusted: wMP*mp.probs.disgusted + wFA*(fa?.probs.disgusted ?? 0),
+      };
+      const sum = Object.values(fused).reduce((a,b)=>a+b,0) || 1;
+      for (const k of Object.keys(fused)) fused[k] /= sum;
+      const intensity = clamp01(0.6*(mp.intensity ?? 0) + 0.4*(fa?.intensity ?? 0));
+      return { probs: fused, intensity };
+    }
+
+    // ---------- Hand gestures ----------
+    function palmScale(lm) { return dist(lm[0], lm[9]) || 1e-6; }
+    function fingerExtended(lm, tipIdx, pipIdx) { return lm[tipIdx].y < lm[pipIdx].y; }
+
+    function gestureBasic(lm) {
+      const tip = { thumb: 4, index: 8, middle: 12, ring: 16, pinky: 20 };
+      const pip = { index: 6, middle: 10, ring: 14, pinky: 18 };
+      const s = palmScale(lm);
+      const extIndex = fingerExtended(lm, tip.index, pip.index) && (dist(lm[tip.index], lm[0])/s > 1.15);
+      const extMiddle = fingerExtended(lm, tip.middle, pip.middle) && (dist(lm[tip.middle], lm[0])/s > 1.15);
+      const extRing = fingerExtended(lm, tip.ring, pip.ring) && (dist(lm[tip.ring], lm[0])/s > 1.15);
+      const extPinky = fingerExtended(lm, tip.pinky, pip.pinky) && (dist(lm[tip.pinky], lm[0])/s > 1.15);
+      const okDist = dist(lm[tip.thumb], lm[tip.index]) / s;
+      const palmCenter = lm[9];
+      const fistScore = (dist(lm[tip.index], palmCenter)+dist(lm[tip.middle], palmCenter)+dist(lm[tip.ring], palmCenter)+dist(lm[tip.pinky], palmCenter)) / (4*s);
+      const openCount = [extIndex, extMiddle, extRing, extPinky].filter(Boolean).length;
+      if (okDist < 0.35 && extMiddle && extRing && extPinky) return { label: "OK", strength: clamp01((0.35-okDist)/0.2) };
+      if (openCount >= 3 && fistScore > 0.85) return { label: "張開手掌", strength: clamp01((openCount-2)/2) };
+      if (fistScore < 0.55 && openCount <= 1) return { label: "握拳", strength: clamp01((0.55-fistScore)/0.25) };
+      if (extIndex && !extMiddle && !extRing && !extPinky) return { label: "指向", strength: 0.8 };
+      return { label: "無", strength: 0 };
+    }
+
+    function isThumbsUp(lm) {
+      const s = palmScale(lm);
+      const thumbTip = lm[4], thumbIp = lm[3];
+      const palmCenter = lm[9];
+      const thumbUp = (thumbTip.y < thumbIp.y) && (dist(thumbTip, lm[0]) / s > 1.05);
+      const folded =
+        (dist(lm[8], palmCenter)/s < 0.75) &&
+        (dist(lm[12], palmCenter)/s < 0.75) &&
+        (dist(lm[16], palmCenter)/s < 0.78) &&
+        (dist(lm[20], palmCenter)/s < 0.82);
+      return thumbUp && folded;
+    }
+
+    function isThumbsDown(lm) {
+      // Invert thumbs up: thumb pointing downward + other fingers folded
+      const s = palmScale(lm);
+      const thumbTip = lm[4], thumbIp = lm[3];
+      const palmCenter = lm[9];
+      const thumbDown = (thumbTip.y > thumbIp.y) && (dist(thumbTip, lm[0]) / s > 1.05);
+      const folded =
+        (dist(lm[8], palmCenter)/s < 0.78) &&
+        (dist(lm[12], palmCenter)/s < 0.78) &&
+        (dist(lm[16], palmCenter)/s < 0.82) &&
+        (dist(lm[20], palmCenter)/s < 0.86);
+      return thumbDown && folded;
+    }
+
+    function twoHandsHeart(h1, h2) {
+      const s1 = palmScale(h1), s2 = palmScale(h2);
+      const s = (s1 + s2) / 2;
+      const idxClose = dist(h1[8], h2[8]) / s < 0.55;
+      const thbClose = dist(h1[4], h2[4]) / s < 0.60;
+      const centerClose = dist(h1[9], h2[9]) / s < 1.10;
+      const folded1 = (dist(h1[12], h1[9])/s1 < 1.0) && (dist(h1[16], h1[9])/s1 < 1.0) && (dist(h1[20], h1[9])/s1 < 1.05);
+      const folded2 = (dist(h2[12], h2[9])/s2 < 1.0) && (dist(h2[16], h2[9])/s2 < 1.0) && (dist(h2[20], h2[9])/s2 < 1.05);
+      return idxClose && thbClose && centerClose && (folded1 || folded2);
+    }
+
+    function normalizeGestureLabel(label, flags) {
+      if (flags.heart) return "愛心";
+      if (flags.thumbsUp) return "大拇指向上";
+      if (flags.thumbsDown) return "大拇指向下";
+      if (flags.ok) return "OK";
+      if (label === "握拳") return "握拳";
+      if (label === "張開手掌") return "張開手掌";
+      if (label === "指向") return "指向";
+      return "無";
+    }
+
+    // ---------- Visual helpers ----------
+    function clearFrame(rectW, rectH) { ctx.clearRect(0, 0, rectW, rectH); }
+    function addParticle(x, y, vx, vy, life, size, color, shape) {
+      if (particles.length >= MAX_PARTICLES) particles.shift();
+      particles.push({ x, y, vx, vy, life, maxLife: life, size, color, shape, rot: Math.random()*Math.PI*2 });
+    }
+
+    function drawSpark(x, y, r, color) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, r * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(x - r, y);
+      ctx.lineTo(x + r, y);
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x, y + r);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawParticles(dt) {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.life -= dt;
+        if (p.life <= 0) { particles.splice(i, 1); continue; }
+        p.vx *= 0.985; p.vy *= 0.985;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        p.rot += 0.004 * dt;
+        const t = clamp01(p.life / p.maxLife);
+        const a = 0.10 + 0.90 * t;
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = p.color;
+        ctx.strokeStyle = p.color;
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        if (p.shape === "circle") {
+          ctx.beginPath(); ctx.arc(0,0,p.size,0,Math.PI*2); ctx.fill();
+        } else if (p.shape === "line") {
+          ctx.lineWidth = Math.max(0.7, p.size*0.28);
+          ctx.beginPath(); ctx.moveTo(0,-p.size); ctx.lineTo(0,p.size); ctx.stroke();
+        } else if (p.shape === "tri") {
+          ctx.beginPath();
+          ctx.moveTo(0, -p.size);
+          ctx.lineTo(p.size*0.9, p.size);
+          ctx.lineTo(-p.size*0.9, p.size);
+          ctx.closePath(); ctx.fill();
+        } else if (p.shape === "quad") {
+          ctx.fillRect(-p.size, -p.size, p.size*2, p.size*2);
+        } else if (p.shape === "spark") {
+          ctx.restore();
+          ctx.save();
+          ctx.globalAlpha = a;
+          drawSpark(p.x, p.y, p.size * 1.35, p.color);
+        }
+        ctx.restore();
+      }
+    }
+
+    function spawnHeartsAroundFace(cx, cy, r, glow, count, tNow, emojiOverride = null) {
+      const target = Math.max(8, Math.min(12, count));
+      while (hearts.length < target) {
+        const ang = Math.random() * Math.PI * 2;
+        const rad = r * (0.85 + Math.random()*0.35);
+        const life = 900 + Math.random()*900;
+        hearts.push({
+          cx, cy, ang, rad,
+          omega: (Math.random()<0.5?1:-1) * (0.0009 + Math.random()*0.002),
+          life, maxLife: life,
+          phase: Math.random()*Math.PI*2,
+          emoji: emojiOverride ?? HEART_EMOJIS[(Math.random()*HEART_EMOJIS.length)|0],
+          glow,
+          bob: 4 + Math.random()*10,
+        });
+      }
+      for (const h of hearts) {
+        h.cx = lerp(h.cx, cx, 0.12);
+        h.cy = lerp(h.cy, cy, 0.12);
+        h.rad = lerp(h.rad, r * (0.95 + 0.12*Math.sin(tNow*0.002 + h.phase)), 0.12);
+        h.glow = glow;
+        if (emojiOverride) h.emoji = emojiOverride;
+      }
+    }
+
+    function drawHearts(dt, tNow, heartSizeMul) {
+      for (let i = hearts.length - 1; i >= 0; i--) {
+        const h = hearts[i];
+        h.life -= dt;
+        if (h.life <= 0) { hearts.splice(i, 1); continue; }
+        h.ang += h.omega * dt;
+        const t = clamp01(h.life / h.maxLife);
+        const breath = 0.55 + 0.45 * Math.sin(tNow*0.012 + h.phase);
+        const alpha = (0.12 + 0.88*t) * breath;
+        const x = h.cx + Math.cos(h.ang) * h.rad;
+        const y = h.cy + Math.sin(h.ang) * h.rad + Math.sin(tNow*0.006 + h.phase) * h.bob;
+        const size = (18 + 18*breath) * heartSizeMul;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.shadowColor = h.glow;
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = h.glow;
+        ctx.beginPath();
+        ctx.arc(x, y, 10 * (0.7 + 0.6*breath) * heartSizeMul, 0, Math.PI*2);
+        ctx.fill();
+        ctx.font = `800 ${size}px ui-sans-serif, system-ui, Apple Color Emoji, Segoe UI Emoji`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(h.emoji, x, y);
+        ctx.restore();
+      }
+    }
+
+    function drawMainEmojiAt(x, y, emoji, glow, sizePx, tNow) {
+      const wob = 0.5 + 0.5*Math.sin(tNow*0.008);
+      ctx.save();
+      ctx.globalAlpha = 0.94;
+      ctx.shadowColor = glow;
+      ctx.shadowBlur = 26;
+      ctx.font = `900 ${sizePx*(0.90 + 0.10*wob)}px ui-sans-serif, system-ui, Apple Color Emoji, Segoe UI Emoji`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(emoji, x, y);
+      ctx.restore();
+    }
+
+    function drawSadVfx(region, vibe, scheme, tNow, extra = 1.0) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.globalAlpha = 0.82;
+      ctx.strokeStyle = scheme.b;
+      ctx.fillStyle = scheme.a;
+      const thin = Math.max(0.6, 1.0 * (0.55 + 0.8*vibe) * params.fx);
+      ctx.lineWidth = thin;
+
+      const n = Math.floor((18 + 40*vibe*params.fx) * extra);
+      for (let i = 0; i < n; i++) {
+        const p = region[(Math.random()*region.length)|0];
+        const len = (18 + 90*vibe) * (0.6 + 0.4*Math.random()) * extra;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + (Math.random()-0.5)*2, p.y + len);
+        ctx.stroke();
+        // raindrop
+        ctx.globalAlpha = 0.48;
+        ctx.beginPath();
+        ctx.arc(p.x + (Math.random()-0.5)*2, p.y + len*(0.65 + 0.35*Math.random()), 1.2 + 2.6*vibe*extra, 0, Math.PI*2);
+        ctx.fill();
+        ctx.globalAlpha = 0.82;
+      }
+
+      // wave blocks
+      ctx.globalAlpha = 0.18 + 0.28*vibe;
+      ctx.fillStyle = scheme.b;
+      const blocks = Math.floor((6 + 14*vibe*params.fx) * extra);
+      for (let i = 0; i < blocks; i++) {
+        const p = region[(Math.random()*region.length)|0];
+        const w = (12 + 32*vibe*(0.5 + Math.random())) * extra;
+        const h = (7 + 18*vibe*(0.5 + Math.random())) * extra;
+        const wob = Math.sin(tNow*0.012 + i) * (3 + 12*vibe);
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(wob * 0.01);
+        ctx.beginPath();
+        ctx.moveTo(-w/2, -h/2);
+        ctx.quadraticCurveTo(0, -h/2 - wob, w/2, -h/2);
+        ctx.lineTo(w/2, h/2);
+        ctx.quadraticCurveTo(0, h/2 + wob, -w/2, h/2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function spawnAngryFlames(region, vibe) {
+      const n = Math.floor((10 + 34*vibe) * params.fx);
+      for (let i = 0; i < n; i++) {
+        const p = region[(Math.random()*region.length)|0];
+        const base = 0.08 + 0.20*vibe;
+        const vx = (Math.random()-0.5) * base;
+        const vy = -(0.10 + 0.35*vibe) * (0.7 + 0.6*Math.random());
+        const life = 260 + 520*(0.4 + 0.6*Math.random());
+        const size = (2.0 + 5.5*vibe) * (0.6 + 0.7*Math.random()) * params.fx;
+        const hot = Math.random();
+        const color = hot < 0.45 ? "rgba(255, 40, 40, 0.95)" : hot < 0.8 ? "rgba(255, 120, 40, 0.9)" : "rgba(255, 210, 80, 0.85)";
+        const shape = (Math.random() < 0.55) ? "tri" : "circle";
+        addParticle(p.x, p.y, vx, vy, life, size, color, shape);
+      }
+    }
+
+    function drawAngryVfx(region, vibe, scheme, tNow) {
+      const flicker = 0.55 + 0.45*Math.sin(tNow*0.02);
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.globalAlpha = 0.85 * flicker;
+      ctx.strokeStyle = scheme.a;
+      ctx.lineWidth = (4.2 + 7.0*vibe) * params.fx;
+      ctx.beginPath();
+      for (let i = 0; i < region.length; i += 2) {
+        const a = region[i];
+        const b = region[(i + 7) % region.length];
+        const kx = (a.x+b.x)/2 + (Math.random()-0.5)*(26+44*vibe);
+        const ky = (a.y+b.y)/2 + (Math.random()-0.5)*(26+44*vibe);
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(kx, ky);
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 0.22 + 0.45*vibe;
+      ctx.fillStyle = scheme.b;
+      const tris = Math.floor(12 + 22*vibe*params.fx);
+      for (let i = 0; i < tris; i++) {
+        const a = region[(Math.random()*region.length)|0];
+        const b = region[(Math.random()*region.length)|0];
+        const c = region[(Math.random()*region.length)|0];
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function spawnSurpriseStars(region, vibe, scheme) {
+      const n = Math.floor((14 + 40*vibe) * params.fx);
+      for (let i = 0; i < n; i++) {
+        const p = region[(Math.random()*region.length)|0];
+        const ang = Math.random()*Math.PI*2;
+        const sp = (0.12 + 0.55*vibe) * (0.6 + 0.8*Math.random());
+        const vx = Math.cos(ang)*sp;
+        const vy = Math.sin(ang)*sp;
+        const life = 240 + 520*(0.4 + 0.6*Math.random());
+        const size = (2.2 + 6.0*vibe) * (0.6 + 0.8*Math.random()) * params.fx;
+        const pick = Math.random();
+        const color = pick < 0.55 ? scheme.a : scheme.b;
+        const shape = pick < 0.45 ? "spark" : (pick < 0.7 ? "circle" : "line");
+        addParticle(p.x, p.y, vx, vy, life, size, color, shape);
+      }
+    }
+
+    function drawSurpriseVfx(region, center, vibe, scheme, tNow) {
+      // Radiating flicker lines + pulsing dots
+      const pulse = 0.5 + 0.5*Math.sin(tNow*0.02);
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.globalAlpha = 0.85;
+      ctx.strokeStyle = scheme.a;
+      ctx.lineWidth = (1.8 + 3.0*vibe) * (0.7 + 0.8*pulse) * params.fx;
+
+      const rays = Math.floor(22 + 26*vibe*params.fx);
+      for (let i = 0; i < rays; i++) {
+        const ang = (i / rays) * Math.PI * 2 + Math.sin(tNow*0.002) * 0.25;
+        const len = (36 + 140*vibe) * (0.75 + 0.25*pulse) * params.fx;
+        ctx.globalAlpha = 0.45 + 0.55*Math.sin(tNow*0.02 + i) * 0.5 + 0.35;
+        ctx.beginPath();
+        ctx.moveTo(center.x, center.y);
+        ctx.lineTo(center.x + Math.cos(ang)*len, center.y + Math.sin(ang)*len);
+        ctx.stroke();
+      }
+
+      // Pulsing dots around region
+      ctx.globalAlpha = 0.75;
+      const dots = Math.floor(26 + 48*vibe*params.fx);
+      for (let i = 0; i < dots; i++) {
+        const p = region[(Math.random()*region.length)|0];
+        const r = (1.6 + 4.2*vibe) * (0.4 + 0.9*Math.random()) * (0.55 + 0.9*pulse) * params.fx;
+        ctx.fillStyle = (Math.random() < 0.5) ? scheme.a : scheme.b;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI*2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawFaceVfx(lm, emotion, intensity, tNow) {
+      if (!lm) return { center: null, forehead: null, chest: null, region: null };
+      const rect = canvasEl.getBoundingClientRect();
+      const w = rect.width, h = rect.height;
+      const pts = lm.map(p => ({ x: p.x*w, y: p.y*h, z: p.z || 0 }));
+      const forehead = pts[FACE_IDX.forehead] ?? pts[FACE_IDX.noseTip];
+      const nose = pts[FACE_IDX.noseTip];
+      const leftCheek = pts[FACE_IDX.leftCheek] ?? pts[FACE_IDX.mouthLeft];
+      const rightCheek = pts[FACE_IDX.rightCheek] ?? pts[FACE_IDX.mouthRight];
+      const chin = pts[FACE_IDX.chin] ?? nose;
+      const center = { x: nose.x, y: lerp(nose.y, (forehead.y + chin.y)/2, 0.12) };
+      const faceR = Math.max(22, dist(leftCheek, rightCheek) * 0.62) + params.offsetPx;
+      const chest = { x: center.x, y: chin.y + Math.max(38, dist(forehead, chin)*0.42) };
+      const vibe = clamp01(intensity) * params.fx;
+      const scheme = colors[emotion] ?? colors.neutral;
+
+      const regionIdx = [
+        10, 338, 297, 332, 284, 251, 389, 356, 454, 323,
+        361, 288, 397, 365, 379, 378, 400, 377, 152, 148,
+        176, 149, 150, 136, 172, 58, 132, 93, 234, 127,
+        162, 21, 54, 103, 67, 109
+      ].filter(i => i < pts.length);
+      const region = regionIdx.map(i => pts[i]);
+
+      // Baseline particles (lighter)
+      const spawnN = Math.floor((4 + 14*vibe) * (emotion === "sad" ? 0.75 : 1.0));
+      for (let i = 0; i < spawnN; i++) {
+        const p = region[(Math.random()*region.length)|0] ?? nose;
+        const ang = Math.random()*Math.PI*2;
+        const sp = (0.10 + 0.42*vibe) * (0.6 + 0.8*Math.random());
+        const vx = Math.cos(ang) * sp;
+        const vy = Math.sin(ang) * sp;
+        const life = 420 + 650*(0.3 + 0.7*Math.random());
+        const size = (emotion === "sad" ? 1.0 : 2.2) + 2.8*vibe*(0.4 + 0.6*Math.random());
+        const color = Math.random()<0.5 ? scheme.a : scheme.b;
+        const shape =
+          emotion === "angry" ? (Math.random()<0.65 ? "tri" : "line") :
+          emotion === "sad" ? (Math.random()<0.7 ? "line" : "circle") :
+          emotion === "disgusted" ? (Math.random()<0.5 ? "quad" : "circle") :
+          emotion === "surprised" ? (Math.random()<0.6 ? "circle" : "line") :
+          "circle";
+        addParticle(p.x, p.y, vx, vy, life, size, color, shape);
+      }
+
+      // Emotion vfx
+      if (emotion === "sad") {
+        drawSadVfx(region, vibe, scheme, tNow, 1.25);
+      } else if (emotion === "angry") {
+        spawnAngryFlames(region, vibe);
+        drawAngryVfx(region, vibe, scheme, tNow);
+      } else if (emotion === "surprised") {
+        spawnSurpriseStars(region, vibe, scheme);
+        drawSurpriseVfx(region, center, vibe, scheme, tNow);
+      } else {
+        // keep original simple patterns
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.globalAlpha = 0.65;
+        ctx.lineWidth = 1.6 * (0.7 + 1.1*vibe) * params.fx;
+        ctx.strokeStyle = scheme.a;
+        ctx.fillStyle = scheme.b;
+        const step = emotion === "neutral" ? 3 : 2;
+        ctx.beginPath();
+        for (let i = 0; i < region.length; i += step) {
+          const a = region[i];
+          const b = region[(i + 7) % region.length];
+          if (emotion === "happy") {
+            const mx = (a.x+b.x)/2;
+            const my = (a.y+b.y)/2;
+            const amp = (10 + 14*vibe) * params.fx;
+            ctx.moveTo(a.x, a.y);
+            ctx.quadraticCurveTo(mx + Math.sin(tNow*0.01+i)*amp, my + Math.cos(tNow*0.01+i)*amp, b.x, b.y);
+          } else if (emotion === "disgusted") {
+            const mx = (a.x+b.x)/2;
+            const my = (a.y+b.y)/2;
+            const wob = Math.sin(tNow*0.01+i) * (8 + 18*vibe) * params.fx;
+            ctx.moveTo(a.x, a.y);
+            ctx.quadraticCurveTo(mx + wob, my - wob, b.x, b.y);
+          } else {
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+          }
+        }
+        ctx.stroke();
+        if (emotion === "disgusted") {
+          ctx.globalAlpha = 0.18 + 0.22*vibe;
+          const blocks = Math.floor(6 + 10*vibe*params.fx);
+          for (let i = 0; i < blocks; i++) {
+            const p = region[(Math.random()*region.length)|0];
+            const sz = 4 + 10*vibe*Math.random();
+            ctx.fillRect(p.x - sz/2, p.y - sz/2, sz, sz);
+          }
+        }
+        ctx.restore();
+      }
+
+      // hearts around face: angry -> force ❤️
+      const heartEmoji = (emotion === "angry") ? "❤️" : null;
+      const heartCount = (emotion === "angry") ? 12 : 10;
+      spawnHeartsAroundFace(center.x, center.y, faceR, scheme.glow, heartCount, tNow, heartEmoji);
+
+      // main emoji overlay
+      const pulse = 0.5 + 0.5*Math.sin(tNow*0.006);
+      const surpriseEmoji = "🤩";
+      const sadEmoji = (emotion === "sad" && vibe > 0.72) ? "😭" : "😢";
+      const angryEmoji = "😠";
+      const baseEmoji = (emotion === "surprised") ? surpriseEmoji : (emotion === "sad") ? sadEmoji : (emotion === "angry") ? angryEmoji : (EMOJI[emotion] ?? "😐");
+
+      // Anchor: surprise -> center/forehead; sad -> cheek; angry -> cheek/forehead
+      const anchor = (emotion === "surprised") ? center : (emotion === "sad" ? leftCheek : (emotion === "angry" ? rightCheek : forehead));
+      const wiggle = (emotion === "surprised" ? 10 : 3) * vibe;
+      const ex = anchor.x + Math.sin(tNow*0.006)*wiggle;
+      const ey = anchor.y + Math.cos(tNow*0.006)*wiggle;
+      const size = (emotion === "surprised" ? (54 + 120*vibe) : (36 + 84*vibe)) * (0.7 + 0.3*pulse) * params.emojiSize;
+      drawMainEmojiAt(ex, ey, baseEmoji, scheme.glow, size, tNow);
+
+      // For sad, optionally alternate 😭/😢 (more obvious)
+      if (emotion === "sad" && vibe > 0.55) {
+        const alt = (Math.sin(tNow*0.01) > 0) ? "😭" : "😢";
+        drawMainEmojiAt(ex - 42*params.emojiSize, ey + 28*params.emojiSize, alt, scheme.glow, size * 0.55, tNow);
+      }
+
+      return { center, forehead, chest, region };
+    }
+
+    function drawHandRings(handResult, emotion, intensity) {
+      const rect = canvasEl.getBoundingClientRect();
+      const w = rect.width, h = rect.height;
+      const lms = handResult?.landmarks ?? [];
+      if (!lms.length) return;
+      const scheme = colors[emotion] ?? colors.neutral;
+      ctx.save();
+      ctx.globalAlpha = 0.55 + 0.35*intensity;
+      ctx.lineWidth = 2.0;
+      ctx.strokeStyle = scheme.a;
+      ctx.fillStyle = "rgba(255,255,255,0.06)";
+      for (const handLm of lms) {
+        const p = handLm[0];
+        const x = p.x*w, y = p.y*h;
+        ctx.beginPath();
+        ctx.arc(x, y, 16 + 26*intensity, 0, Math.PI*2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function updateHud() {
+      const e = finalState.emotion;
+      emotionText.textContent = e;
+      emotionScore.textContent = finalState.score.toFixed(2);
+      gestureText.textContent = finalState.gesture;
+      panelEmoji.textContent = EMOJI[e] ?? "😐";
+      panelEmotion.textContent = e;
+      panelScore.textContent = finalState.score.toFixed(2);
+      panelGesture.textContent = finalState.gesture;
+      panelFps.textContent = fps ? fps.toFixed(0) : "--";
+      fpsHud.textContent = fps ? fps.toFixed(0) : "--";
+    }
+
+    function computeFinalEmotionFromTargets() {
+      for (const k of EMOTIONS) smoothProb[k] = lerp(smoothProb[k] || 0, targetProb[k] || 0, EASE);
+      const sorted = Object.entries(smoothProb).sort((a,b)=>b[1]-a[1]);
+      const [topE, topV] = sorted[0] ?? ["neutral", 0];
+      const secondV = sorted[1]?.[1] ?? 0;
+      const conf = clamp01(topV - 0.18*secondV);
+      const decided = (topV >= THRESH) ? topE : "neutral";
+      const intensity = clamp01((topV - THRESH) / (1 - THRESH));
+      finalState.emotion = decided;
+      finalState.score = conf;
+      finalState.intensity = intensity;
+    }
+
+    function forceEmotion(label, forcedEmotion, now, strength = 1.0, holdMs = GESTURE_HOLD_MS) {
+      gestureLock.until = now + holdMs;
+      gestureLock.emotion = forcedEmotion;
+      gestureLock.label = label;
+      finalState.gesture = label;
+      for (const k of EMOTIONS) targetProb[k] = 0;
+      targetProb[forcedEmotion] = clamp01(strength);
+      computeFinalEmotionFromTargets();
+      finalState.emotion = forcedEmotion;
+      finalState.score = 0.99;
+      finalState.intensity = 1.0;
+    }
+
+    function applyGestureLockIfActive(now) {
+      if (now < gestureLock.until) {
+        finalState.gesture = `${gestureLock.label}（鎖定）`;
+        for (const k of EMOTIONS) targetProb[k] = 0;
+        targetProb[gestureLock.emotion] = 1.0;
+        computeFinalEmotionFromTargets();
+        finalState.emotion = gestureLock.emotion;
+        finalState.score = 0.99;
+        finalState.intensity = 1.0;
+        return true;
+      }
+      return false;
+    }
+
+    // Main loop state
+    let faceApiCache = null;
+    let lastFace = { landmarks: null, intensity: 0, probs: null };
+    let lastHand = { result: null };
+    let lastAngryTrigger = { triggered: false, max: 0 };
+
+    async function infer(now) {
+      const t0 = performance.now();
+      const faceResult = faceLandmarker.detectForVideo(videoEl, now);
+      const handResult = handLandmarker.detectForVideo(videoEl, now);
+
+      lastAngryTrigger = angryFurrowSignals(faceResult);
+
+      let fa = null;
+      try { fa = await classifyFromFaceApi(); faceApiCache = fa; } catch { fa = faceApiCache; }
+      const mp = classifyFromMediaPipe(faceResult);
+      const fused = fuseFaceProbs(mp, fa);
+
+      lastFace = { landmarks: mp.landmarks, intensity: fused.intensity, probs: fused.probs };
+      lastHand.result = handResult;
+
+      // Hand gesture analysis
+      const hands = handResult?.landmarks ?? [];
+      let heart = false;
+      let thumbsUp = false;
+      let thumbsDown = false;
+      let ok = false;
+      let basicLabel = "無";
+      let okStrength = 0;
+
+      if (hands.length >= 1) {
+        thumbsUp = hands.some(isThumbsUp);
+        thumbsDown = hands.some(isThumbsDown);
+        const basic = gestureBasic(hands[0]);
+        basicLabel = basic.label;
+        if (basic.label === "OK") { ok = true; okStrength = basic.strength; }
+      }
+      if (hands.length >= 2) {
+        heart = twoHandsHeart(hands[0], hands[1]) || twoHandsHeart(hands[1], hands[0]);
+        // OK from second hand too
+        const b2 = gestureBasic(hands[1]);
+        if (b2.label === "OK") { ok = true; okStrength = Math.max(okStrength, b2.strength); }
+      }
+
+      const gestureLabel = normalizeGestureLabel(basicLabel, { heart, thumbsUp, thumbsDown, ok });
+
+      // Update target probs from face
+      for (const k of EMOTIONS) targetProb[k] = 0;
+      for (const k of ["happy","sad","angry","surprised","neutral","disgusted"]) targetProb[k] = fused.probs[k] ?? 0;
+
+      // Priority overrides:
+      // 1) Two-hands heart -> love
+      // 2) Thumbs up -> proud
+      // 3) OK -> surprise (hold)
+      // 4) Thumbs down -> sad (hold)
+      // 5) Furrow -> angry
+      // 6) If a lock is active, keep it
+      // 7) Otherwise, face fusion
+      if (heart) {
+        forceEmotion("愛心", "love", now, 1.0, GESTURE_HOLD_MS);
+      } else if (thumbsUp) {
+        forceEmotion("大拇指向上", "proud", now, 1.0, GESTURE_HOLD_MS);
+      } else if (ok) {
+        forceEmotion("OK", "surprised", now, 0.92 + 0.08*clamp01(okStrength), GESTURE_HOLD_MS);
+      } else if (thumbsDown) {
+        forceEmotion("大拇指向下", "sad", now, 1.0, GESTURE_HOLD_MS);
+      } else if (applyGestureLockIfActive(now)) {
+        // already applied lock
+      } else if (lastAngryTrigger.triggered) {
+        const s = clamp01((lastAngryTrigger.max - ANGRY_FURROW_THRESH) / (1 - ANGRY_FURROW_THRESH));
+        // Angry is strong but without lock (so user can quickly leave angry)
+        finalState.gesture = `皺眉→angry（${lastAngryTrigger.max.toFixed(2)}）`;
+        for (const k of EMOTIONS) targetProb[k] = 0;
+        targetProb.angry = 0.9 + 0.1*s;
+        computeFinalEmotionFromTargets();
+        finalState.emotion = "angry";
+        finalState.score = 0.99;
+        finalState.intensity = 1.0;
+      } else {
+        finalState.gesture = gestureLabel;
+        computeFinalEmotionFromTargets();
+      }
+
+      const t1 = performance.now();
+      const latency = t1 - t0;
+      smoothedLatency = smoothedLatency ? lerp(smoothedLatency, latency, 0.15) : latency;
+      latencyText.textContent = smoothedLatency.toFixed(0);
+    }
+
+    function render(now) {
+      const rect = canvasEl.getBoundingClientRect();
+      const w = rect.width, h = rect.height;
+      clearFrame(w, h);
+      const dt = 16.7;
+      drawParticles(dt);
+      const { center, forehead, chest } = drawFaceVfx(lastFace.landmarks, finalState.emotion, finalState.intensity, now);
+      if (center) {
+        drawHearts(dt, now, params.heartSize);
+        const scheme = colors[finalState.emotion] ?? colors.neutral;
+        if (finalState.emotion === "love" && chest) {
+          drawMainEmojiAt(chest.x, chest.y, "💗", scheme.glow, (64 + 90*finalState.intensity) * params.emojiSize, now);
+        }
+        if (finalState.emotion === "proud" && forehead) {
+          drawMainEmojiAt(forehead.x, forehead.y - (36 + params.offsetPx*0.3), "😎", scheme.glow, (58 + 70*finalState.intensity) * params.emojiSize, now);
+        }
+      }
+      drawHandRings(lastHand.result, finalState.emotion, finalState.intensity);
+    }
+
+    async function loop() {
+      if (!running) return;
+      requestAnimationFrame(loop);
+      if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+      resizeCanvas();
+
+      const now = performance.now();
+      const vTime = videoEl.currentTime;
+      if (vTime === lastVideoTime) {
+        render(now);
+        updateHud();
+        return;
+      }
+      lastVideoTime = vTime;
+
+      frames++;
+      if (now - lastFpsT > 500) {
+        fps = (frames * 1000) / (now - lastFpsT);
+        frames = 0;
+        lastFpsT = now;
+        if (fps < 10) skipN = 3;
+        else if (fps > 18) skipN = 2;
+        skipText.textContent = String(skipN);
+      }
+
+      frameIdx++;
+      if (frameIdx % skipN === 0) {
+        try { await infer(now); } catch (e) { setError(`推論失敗：${e?.message || e}`); }
+      } else {
+        // Maintain gesture lock even on skipped frames
+        if (!applyGestureLockIfActive(now)) computeFinalEmotionFromTargets();
+      }
+
+      render(now);
+      updateHud();
+    }
+
+    async function start() {
+      if (running) return;
+      setError("");
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError("此瀏覽器不支援 getUserMedia。請使用最新 Chrome/Edge。");
+        return;
+      }
+      startBtn.disabled = true;
+      startBtn.classList.add("opacity-60");
+      setProgress(2, "準備中…");
+      try {
+        await ensureModelsLoaded();
+      } catch (e) {
+        setError(`模型載入失敗：${e?.message || e}\n\n若你是用 file:// 直接開啟但遇到阻擋，請改用本機靜態伺服器（例如 VSCode Live Server）。`);
+        setProgress(0, "模型載入失敗");
+        startBtn.disabled = false;
+        startBtn.classList.remove("opacity-60");
+        return;
+      }
+      try {
+        await startCamera();
+      } catch (e) {
+        const name = e?.name || "";
+        const msg =
+          name === "NotAllowedError" ? "你拒絕了攝像頭權限。請在瀏覽器網址列左側設定中允許後重試。" :
+          name === "NotFoundError" ? "找不到可用的攝像頭裝置。" :
+          `無法啟動攝像頭：${e?.message || e}`;
+        setError(msg);
+        permText.textContent = "攝像頭：未允許/不可用";
+        setProgress(0, "等待開始…");
+        startBtn.disabled = false;
+        startBtn.classList.remove("opacity-60");
+        return;
+      }
+
+      running = true;
+      stopBtn.classList.remove("hidden");
+      startBtn.classList.add("hidden");
+      setProgress(0, "運行中（每幀渲染 + 跳幀推論）");
+
+      frameIdx = 0;
+      fps = 0;
+      frames = 0;
+      lastFpsT = performance.now();
+      lastVideoTime = -1;
+      smoothedLatency = 0;
+      particles.length = 0;
+      hearts.length = 0;
+      faceApiCache = null;
+      targetProb = Object.fromEntries(EMOTIONS.map(e => [e, 0]));
+      smoothProb = Object.fromEntries(EMOTIONS.map(e => [e, 0]));
+      targetProb.neutral = 1.0;
+      smoothProb.neutral = 1.0;
+      finalState = { emotion: "neutral", score: 0.0, intensity: 0.0, gesture: "無" };
+      gestureLock = { until: 0, emotion: "neutral", label: "無" };
+      panelWrap.classList.remove("open");
+
+      requestAnimationFrame(loop);
+    }
+
+    function stop() {
+      if (!running) return;
+      running = false;
+      stopCamera();
+      setProgress(0, "已停止（可再次開始）");
+      stopBtn.classList.add("hidden");
+      startBtn.classList.remove("hidden");
+      startBtn.disabled = false;
+      startBtn.classList.remove("opacity-60");
+      hintLine.textContent = "提示：按「開始」後允許攝像頭；模型初次載入需數秒。";
+      const rect = canvasEl.getBoundingClientRect();
+      ctx.clearRect(0, 0, rect.width, rect.height);
+    }
+
+    startBtn.addEventListener("click", start);
+    stopBtn.addEventListener("click", stop);
+    document.addEventListener("visibilitychange", () => { if (document.hidden && running) stop(); });
+
+    resizeCanvas();
+    setProgress(0, "等待開始…");
+  </script>
+</body>
+</html>
+
